@@ -324,6 +324,7 @@
         <div class="nav-bar" style="margin-bottom: 10px;">
             <button class="menu-btn" onclick="toggleSidebar()">☰</button>
             <h2 style="margin: 0; font-size: 20px; color: #2196F3;">📥 Receive Transmittal</h2>
+            <select class="ship-select" onchange="onShipmentTypeChange(this)" style="display:none; width:auto; margin:0; padding:6px 8px; font-size:13px; font-weight:bold; color:#2196F3; border:1px solid #90caf9; background:#fff;"><option value="TCC">TCCShipment</option><option value="BLC">BLCShipment</option><option value="RTL">RTLShipment</option></select>
             <div style="font-size: 14px; font-weight: bold; background: #e3f2fd; color: #1976D2; padding: 4px 10px; border-radius: 6px;">👤 <span id="active-ops-label">User</span></div>
         </div>
         
@@ -369,6 +370,7 @@
         <div class="nav-bar" style="margin-bottom: 10px;">
             <button class="menu-btn" onclick="toggleSidebar()">☰</button>
             <h2 style="margin: 0; font-size: 20px;">Finished Counts</h2>
+            <select class="ship-select" onchange="onShipmentTypeChange(this)" style="display:none; width:auto; margin:0; padding:6px 8px; font-size:13px; font-weight:bold; color:#2196F3; border:1px solid #90caf9; background:#fff;"><option value="TCC">TCCShipment</option><option value="BLC">BLCShipment</option><option value="RTL">RTLShipment</option></select>
         </div>
         
         <div class="responsive-filter-bar">
@@ -2059,6 +2061,7 @@
           const label = document.getElementById('db-target-name');
           sel.style.display = showDropdown ? 'inline-block' : 'none';
           sel.value = shipmentType;
+          document.querySelectorAll('.ship-select').forEach(el => { el.style.display = showDropdown ? 'inline-block' : 'none'; el.value = shipmentType; });
           label.style.display = showDropdown ? 'none' : 'inline';
           label.innerText = activeSheetName;
           const boxType = isBoxType();
@@ -2075,11 +2078,13 @@
           renderBoxLines();
       }
 
-      function onShipmentTypeChange() {
-          const sel = document.getElementById('shipment-type');
+      function onShipmentTypeChange(src) {
+          const sel = (src && src.tagName === 'SELECT') ? src : document.getElementById('shipment-type');
           const newType = sel.value;
           if (newType === shipmentType) return;
           if (boxLines.length > 0 && !confirm("You have items in an unfinished box. Switching shipment type will discard them. Continue?")) { sel.value = shipmentType; return; }
+          const onDash = document.getElementById('dashboard-section').style.display === 'flex';
+          const onScanner = document.getElementById('scanner-section').style.display === 'block';
           boxLines = [];
           shipmentType = newType; sessionStorage.setItem("shipmentType", shipmentType);
           activeSheetName = resolveSheetName(); sessionStorage.setItem("activeSheetName", activeSheetName);
@@ -2090,7 +2095,8 @@
           document.getElementById('receive-table-body').innerHTML = '<tr><td colspan="5" style="text-align: center; color: #777;">Select a Request ID above to view checklist.</td></tr>';
           lockScannerInputs(); applyShipmentUI(); loadRequestIds();
           showToast("Switched to " + sel.options[sel.selectedIndex].text, "success");
-          setTimeout(() => document.getElementById('scanner-request-input').focus(), 50);
+          if (onDash) loadDashboardData();
+          if (onScanner) setTimeout(() => document.getElementById('scanner-request-input').focus(), 50);
       }
 
       function renderBoxLines() {
@@ -2275,35 +2281,45 @@
           } catch(e) { showToast("Failed to load Request IDs", "error"); }
       }
 
+      let recvLoadToken = 0;
       async function loadReceiveDashboardData() {
           const reqId = document.getElementById('receive-request-input').value.trim();
           if(!reqId || reqId === "undefined") return;
+          const myToken = ++recvLoadToken;   // ignore slower, older replies
+          const tbody = document.getElementById('receive-table-body');
+          tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #777;">Loading checklist for ' + escHtml(reqId) + ' (' + escHtml(activeSheetName) + ')...</td></tr>';
           showToast("Loading Checklist...", "loading");
           try {
               const logs = await apiCall('getDashboardLogs', { sheetName: activeSheetName, requestId: reqId });
-              hideToast(); currentDashboardLogs = isAssemblyLogin() ? groupLogsByBox(logs) : (logs || []); renderReceiveChecklist();
+              if (myToken !== recvLoadToken) return;
+              hideToast();
+              const list = Array.isArray(logs) ? logs : [];
+              currentDashboardLogs = isAssemblyLogin() ? groupLogsByBox(list) : list; renderReceiveChecklist();
               setTimeout(() => document.getElementById('receive-box-scan').focus(), 100);
-          } catch(e) { hideToast(); showToast("Failed to load checklist", "error"); }
+          } catch(e) {
+              if (myToken !== recvLoadToken) return;
+              hideToast(); showToast("Failed to load checklist", "error");
+              tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #d32f2f;">Could not load this request (' + escHtml(e && e.message ? e.message : 'timeout') + '). <button onclick="loadReceiveDashboardData()" style="width:auto; padding:6px 14px; margin-left:8px;">🔄 Retry</button></td></tr>';
+          }
       }
 
       function renderReceiveChecklist() {
           const tbody = document.getElementById('receive-table-body'); tbody.innerHTML = '';
           let filteredLogs = [...currentDashboardLogs].reverse().filter(log => log.requestId && log.requestId !== "undefined");
-          if (filteredLogs.length === 0) { tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #777;">No boxes found for this request.</td></tr>'; return; }
-          filteredLogs.forEach(log => {
+          if (filteredLogs.length === 0) { tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: #777;">No boxes found for this request in ' + escHtml(activeSheetName) + '.</td></tr>'; return; }
+          tbody.innerHTML = filteredLogs.map(log => {
               let counters = log.c2 && log.c2 !== "-" ? `${log.c1} / ${log.c2}` : (log.c1 || "-");
               let receiveStatus = log.receiveBy ? `<span style="color: #4CAF50; font-weight:bold;">🟢 Rcvd by ${log.receiveBy}</span>` : `<span style="color: #F44336; font-weight:bold;">🔴 Pending</span>`;
               let rowStyle = log.receiveBy ? "background-color: #f1f8e9;" : ""; 
-              tbody.innerHTML += `
+              return `
                   <tr style="${rowStyle}" id="box-row-${log.boxNum}">
                       <td><b>Box #${log.boxNum}</b></td>
                       <td>${skuCellHtml(log)}</td>
                       <td><b>${log.qty}</b></td>
                       <td>${counters}</td>
                       <td id="box-status-${log.boxNum}">${receiveStatus}</td>
-                  </tr>
-              `;
-          });
+                  </tr>`;
+          }).join('');
       }
 
       function handleBoxReceiveScan(e) {
