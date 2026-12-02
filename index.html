@@ -758,9 +758,11 @@
               { facingMode: "environment" }, 
               { fps: 10, qrbox: { width: 250, height: 250 } },
               (decodedText) => {
-                  if (decodedText === lastScannedText && (Date.now() - lastScanTime < 2000)) return;
+                  // a code held in front of the camera counts once; take it away and show it again to re-scan
+                  const sameStillInView = decodedText === lastScannedText && (Date.now() - lastScanTime < 1500);
                   lastScannedText = decodedText;
                   lastScanTime = Date.now();
+                  if (sameStillInView) return;
                   processCameraScan(decodedText);
                   if (currentTargetInput !== 'receive-box-scan') closeCamera();
               },
@@ -770,7 +772,24 @@
           });
       }
 
+      // Big message on top of the camera
+      let camBannerTimer = null;
+      function camBanner(color, title, sub) {
+          const modal = document.getElementById('camera-modal');
+          if (modal.style.display !== 'flex') return;
+          let el = document.getElementById('cam-banner');
+          if (!el) {
+              el = document.createElement('div'); el.id = 'cam-banner';
+              el.style.cssText = 'position:fixed; left:16px; right:16px; top:16px; z-index:8000; padding:16px; border-radius:12px; color:#fff; text-align:center; box-shadow:0 4px 14px rgba(0,0,0,.35); pointer-events:none;';
+              modal.appendChild(el);
+          }
+          el.style.background = color; el.style.display = 'block';
+          el.innerHTML = `<div style="font-size:20px; font-weight:bold;">${title}</div><div style="font-size:15px; margin-top:4px;">${sub}</div>`;
+          clearTimeout(camBannerTimer); camBannerTimer = setTimeout(() => { el.style.display = 'none'; }, 2500);
+      }
+
       function closeCamera() {
+          const banner = document.getElementById('cam-banner'); if (banner) banner.style.display = 'none';
           document.getElementById('camera-modal').style.display = 'none';
           if (html5QrCode && html5QrCode.isScanning) html5QrCode.stop().catch(err => console.error(err));
       }
@@ -2456,20 +2475,29 @@
           const sameSheet = !strictSheet || strictSheet.toLowerCase() === String(activeSheetName).toLowerCase();
           const local = (sameReq && sameSheet) ? currentDashboardLogs.find(l => String(l.boxNum) === String(boxNum)) : null;
           if (local && local.receiveBy && local.receiveBy.toUpperCase().includes("VOID")) {
+              camBanner('#c62828', 'VOIDED BOX', `Box #${escHtml(boxNum)}`);
               playErrorSound(); return alertBox(`ERROR: Box #${boxNum} has been completely VOIDED. You cannot receive this box.`);
           }
           if (local && local.receiveBy) {
+              camBanner('#e65100', 'ALREADY RECEIVED', `Box #${escHtml(boxNum)} by ${escHtml(local.receiveBy)}`);
               playAlarmSound(); return alertBox(`Box #${boxNum} was already received by ${local.receiveBy} on ${local.dateReceived || ''}.`);
           }
           const queue = rcvQRead();
           if (queue.some(x => String(x.requestId).toLowerCase() === reqId.toLowerCase() && String(x.boxNum) === String(boxNum) && (!x.strict || !strictSheet || x.sheetHint === strictSheet))) {
+              camBanner('#e65100', 'ALREADY ON QUEUE', `Box #${escHtml(boxNum)} · ${escHtml(reqId)}`);
               playAlarmSound(); return showToast(`Box #${boxNum} is already in the queue.`, "error");
+          }
+          const done = rcvSession.find(e => (e.status === 'ok' || e.status === 'dup') && String(e.req).toLowerCase() === reqId.toLowerCase() && String(e.box) === String(boxNum) && (!strictSheet || e.tab === rcvTab(strictSheet)));
+          if (done) {
+              camBanner('#e65100', 'ALREADY SCANNED', `Box #${escHtml(boxNum)} · ${escHtml(done.note)}`);
+              playAlarmSound(); return showToast(`Box #${boxNum} was already scanned: ${done.note}`, "error");
           }
 
           const item = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), requestId: reqId, boxNum: boxNum, opsName: activeOpsName, sheetHint: strictSheet || activeSheetName, strict: !!strictSheet, scannedAt: Date.now(), retry: false };
           queue.push(item); rcvQWrite(queue);
           rcvEntry(item); rcvRenderSession(); rcvMarkQueued(item);
           playScanSound();
+          camBanner('#2e7d32', 'SCANNED ADDED ON QUEUE', `Box #${escHtml(boxNum)} · ${escHtml(reqId)}`);
           rcvQueueCard('rcv-warn', `📥 SCANNED: Box #${escHtml(boxNum)}`, `<b>${escHtml(reqId)}</b> · you can scan the next box.`);
           setTimeout(() => document.getElementById('receive-box-scan').focus(), 10);
           rcvSchedule(700);
@@ -2533,6 +2561,7 @@
               rcvMarkResult(item, res.sheetName, ""); playErrorSound();
               rcvQueueCard('rcv-bad', voided ? `🚫 VOIDED: Box #${box}` : `❓ NOT FOUND: Box #${box}`, `${req} was not received.`);
           }
+          camBanner(res.error === "ALREADY_RECEIVED" ? '#e65100' : '#c62828', `Box #${box}`, escHtml(e.note));
           showToast(`Box #${item.boxNum}: ${e.note}`, "error");
       }
 
